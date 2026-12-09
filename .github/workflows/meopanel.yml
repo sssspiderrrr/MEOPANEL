@@ -1,3 +1,4 @@
+```yaml
 name: MEO Panel Linux
 
 on:
@@ -9,24 +10,30 @@ permissions:
 jobs:
   meopanel:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 180
 
     steps:
-      - name: Download MEOPANEL
+      - name: Checkout Project
         uses: actions/checkout@v4
 
-      - name: Build Docker
+      - name: Check Secret
+        env:
+          ADMIN_PASS: ${{ secrets.MEOPANEL_ADMIN_PASS }}
         run: |
-          docker build -t meopanel:latest .
+          if [ -z "$ADMIN_PASS" ]; then
+            echo "MEOPANEL_ADMIN_PASS secret is missing!"
+            exit 1
+          fi
+
+      - name: Build Docker
+        run: docker build -t meopanel:latest .
 
       - name: Start MEOPANEL
+        env:
+          ADMIN_PASS: ${{ secrets.MEOPANEL_ADMIN_PASS }}
         run: |
-          set -e
-
-          ADMIN_PASS=$(openssl rand -hex 18)
-
           docker run -d \
-            --name meopanel-test \
+            --name meopanel \
             -p 127.0.0.1:8080:8080 \
             -e PORT=8080 \
             -e ADMIN_USER=admin \
@@ -35,26 +42,53 @@ jobs:
             -v meopanel-data:/data \
             meopanel:latest
 
-      - name: Check Xray and Sing-box
-        run: |
-          docker exec meopanel-test xray version
-          docker exec meopanel-test sing-box version
-
       - name: Test Panel
         run: |
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8080/api/hint; then
-              echo "MEOPANEL IS RUNNING"
+              echo "Panel is running!"
               exit 0
             fi
             sleep 2
           done
-
-          docker logs meopanel-test
+          docker logs meopanel
           exit 1
 
-      - name: Cleanup
-        if: always()
+      - name: Install Cloudflare Tunnel
         run: |
-          docker rm -f meopanel-test || true
-          docker volume rm meopanel-data || true
+          curl -L --fail \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+            -o cloudflared
+          chmod +x cloudflared
+          sudo mv cloudflared /usr/local/bin/cloudflared
+
+      - name: Start Public Tunnel
+        run: |
+          cloudflared tunnel \
+            --no-autoupdate \
+            --url http://127.0.0.1:8080 \
+            > tunnel.log 2>&1 &
+
+          for i in $(seq 1 30); do
+            URL=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' tunnel.log | head -n 1)
+            if [ -n "$URL" ]; then
+              echo "================================"
+              echo "MEO PANEL PUBLIC ADDRESS:"
+              echo "$URL"
+              echo "Username: admin"
+              echo "Password: GitHub Secret MEOPANEL_ADMIN_PASS"
+              echo "================================"
+              break
+            fi
+            sleep 2
+          done
+
+          if [ -z "$URL" ]; then
+            cat tunnel.log
+            exit 1
+          fi
+
+          while true; do
+            sleep 300
+          done
+```
