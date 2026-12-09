@@ -1,4 +1,4 @@
-name: MEO Panel Linux
+name: MEO PANEL
 
 on:
   workflow_dispatch:
@@ -8,8 +8,9 @@ permissions:
 
 jobs:
   meopanel:
+    name: MEO PANEL SERVER
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
 
     steps:
 
@@ -17,16 +18,20 @@ jobs:
       - name: Checkout Project
         uses: actions/checkout@v5
 
-      # بررسی فایل‌های پروژه
+      # بررسی فایل‌ها
       - name: Check Project Files
         run: |
           echo "Checking project files..."
 
-          pwd
           ls -la
 
           if [ ! -f Dockerfile ]; then
-            echo "Dockerfile not found!"
+            echo "ERROR: Dockerfile not found!"
+            exit 1
+          fi
+
+          if [ ! -f server.js ]; then
+            echo "ERROR: server.js not found!"
             exit 1
           fi
 
@@ -36,11 +41,13 @@ jobs:
           ADMIN_PASS: ${{ secrets.MEOPANEL_ADMIN_PASS }}
         run: |
           if [ -z "$ADMIN_PASS" ]; then
-            echo "Admin password secret is missing!"
+            echo "ERROR: MEOPANEL_ADMIN_PASS secret is missing!"
             exit 1
           fi
 
-      # ساخت Docker
+          echo "Admin password is configured."
+
+      # ساخت ایمیج
       - name: Build MEOPANEL
         run: |
           docker build -t meopanel:latest .
@@ -63,10 +70,9 @@ jobs:
       # تست پنل
       - name: Test MEOPANEL
         run: |
-          echo "Checking MEOPANEL..."
+          echo "Testing MEOPANEL..."
 
           for i in $(seq 1 30); do
-
             if curl -fsS http://127.0.0.1:8080/ -o /dev/null; then
               echo "MEOPANEL IS RUNNING!"
               exit 0
@@ -75,23 +81,30 @@ jobs:
             sleep 2
           done
 
+          echo "MEOPANEL FAILED TO START!"
           docker logs meopanel
           exit 1
 
-      # بررسی Xray و Sing-box
+      # بررسی هسته ها
       - name: Check Xray and Sing-box
         run: |
           echo "Checking Xray..."
+
           docker exec meopanel xray version
 
+          echo ""
           echo "Checking Sing-box..."
+
           docker exec meopanel sing-box version
 
-          echo "Both cores are ready!"
+          echo ""
+          echo "Xray and Sing-box are ready!"
 
       # نصب Cloudflare
-      - name: Install Cloudflare Tunnel
+      - name: Install Cloudflare
         run: |
+          echo "Installing Cloudflare Tunnel..."
+
           curl -L --fail \
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
             -o cloudflared
@@ -102,25 +115,29 @@ jobs:
 
           cloudflared --version
 
-      # نمایش دامنه در کنار وضعیت هسته ها
+      # ساخت دامنه و نمایش در Logs
       - name: 🌐 MEO PANEL DOMAIN
-        id: panel_domain
+        timeout-minutes: 360
         run: |
-
-          echo "Starting Cloudflare Tunnel..."
+          echo ""
+          echo "=========================================="
+          echo "       STARTING MEO PANEL TUNNEL"
+          echo "=========================================="
 
           nohup cloudflared tunnel \
             --no-autoupdate \
             --url http://127.0.0.1:8080 \
             > tunnel.log 2>&1 < /dev/null &
 
-          echo $! > tunnel.pid
+          TUNNEL_PID=$!
+
+          echo "Cloudflare PID: $TUNNEL_PID"
 
           URL=""
 
           for i in $(seq 1 60); do
 
-            URL=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' tunnel.log | head -n 1)
+            URL=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' tunnel.log | head -n 1 || true)
 
             if [ -n "$URL" ]; then
               break
@@ -130,64 +147,55 @@ jobs:
           done
 
           if [ -z "$URL" ]; then
-            echo "Cloudflare domain creation failed!"
+            echo ""
+            echo "ERROR: Cloudflare domain creation failed!"
+            echo "Cloudflare logs:"
             cat tunnel.log
             exit 1
           fi
 
-          echo "url=$URL" >> "$GITHUB_OUTPUT"
-
           echo ""
-          echo "======================================"
-          echo "🚀 MEO PANEL DOMAIN"
-          echo "======================================"
+          echo "=========================================="
+          echo "          🚀 MEO PANEL ONLINE"
+          echo "=========================================="
+          echo ""
+          echo "🌐 PANEL ADDRESS:"
           echo "$URL"
-          echo "======================================"
+          echo ""
+          echo "👤 USERNAME: admin"
+          echo "🔐 PASSWORD: Your GitHub Secret"
+          echo ""
+          echo "=========================================="
+          echo ""
+
+          echo "MEO_PANEL_URL=$URL" >> "$GITHUB_ENV"
 
           {
-            echo "# 🚀 MEO PANEL"
+            echo "## 🚀 MEO PANEL"
             echo ""
-            echo "## 🟢 Status: RUNNING"
+            echo "### 🌐 Panel Address"
             echo ""
-            echo "## 🌐 Panel Address"
+            echo "[$URL]($URL)"
             echo ""
-            echo "### [$URL]($URL)"
-            echo ""
-            echo "Username: admin"
-            echo ""
-            echo "Password: GitHub Secret"
-            echo ""
-            echo "---"
-            echo "MEO PANEL - Temporary Linux Server"
+            echo "Status: ONLINE"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # فعال نگه داشتن پنل
-      - name: Keep MEOPANEL Running
-        run: |
-
-          echo "MEO PANEL is running!"
+          echo "Keeping MEOPANEL online..."
 
           while true; do
 
-            if ! docker ps --format '{{.Names}}' | grep -q '^meopanel$'; then
-              echo "MEOPANEL container stopped!"
-              docker logs meopanel || true
+            if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+              echo "ERROR: Cloudflare Tunnel stopped!"
+              cat tunnel.log
               exit 1
             fi
 
-            if ! kill -0 "$(cat tunnel.pid)" 2>/dev/null; then
-              echo "Cloudflare Tunnel stopped!"
-              cat tunnel.log
+            if ! docker ps --format '{{.Names}}' | grep -q '^meopanel$'; then
+              echo "ERROR: MEOPANEL container stopped!"
+              docker logs meopanel || true
               exit 1
             fi
 
             sleep 60
 
           done
-
-      # پاکسازی
-      - name: Cleanup
-        if: always()
-        run: |
-          docker rm -f meopanel || true
-          docker volume rm meopanel-data || true
