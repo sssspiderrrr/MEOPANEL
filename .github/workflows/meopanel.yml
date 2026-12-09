@@ -1,4 +1,3 @@
-```yaml
 name: MEO Panel Linux
 
 on:
@@ -10,13 +9,27 @@ permissions:
 jobs:
   meopanel:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 30
 
     steps:
+      # دریافت پروژه
       - name: Checkout Project
         uses: actions/checkout@v4
 
-      - name: Check Secret
+      # بررسی فایل‌ها
+      - name: Check Project Files
+        run: |
+          echo "Project directory:"
+          pwd
+          ls -la
+
+          if [ ! -f Dockerfile ]; then
+            echo "Dockerfile not found!"
+            exit 1
+          fi
+
+      # بررسی رمز مدیریت
+      - name: Check Admin Password
         env:
           ADMIN_PASS: ${{ secrets.MEOPANEL_ADMIN_PASS }}
         run: |
@@ -25,9 +38,12 @@ jobs:
             exit 1
           fi
 
-      - name: Build Docker
-        run: docker build -t meopanel:latest .
+      # ساخت Docker
+      - name: Build MEOPANEL
+        run: |
+          docker build -t meopanel:latest .
 
+      # اجرای پنل
       - name: Start MEOPANEL
         env:
           ADMIN_PASS: ${{ secrets.MEOPANEL_ADMIN_PASS }}
@@ -42,26 +58,34 @@ jobs:
             -v meopanel-data:/data \
             meopanel:latest
 
-      - name: Test Panel
+      # تست پنل
+      - name: Test MEOPANEL
         run: |
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8080/api/hint; then
-              echo "Panel is running!"
+            if curl -fsS http://127.0.0.1:8080/ -o /dev/null; then
+              echo "MEOPANEL IS RUNNING!"
               exit 0
             fi
+
             sleep 2
           done
+
           docker logs meopanel
           exit 1
 
+      # نصب Cloudflare
       - name: Install Cloudflare Tunnel
         run: |
           curl -L --fail \
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
             -o cloudflared
+
           chmod +x cloudflared
           sudo mv cloudflared /usr/local/bin/cloudflared
 
+          cloudflared --version
+
+      # ساخت دامنه و نمایش وضعیت
       - name: Start Public Tunnel
         run: |
           cloudflared tunnel \
@@ -69,26 +93,51 @@ jobs:
             --url http://127.0.0.1:8080 \
             > tunnel.log 2>&1 &
 
-          for i in $(seq 1 30); do
+          for i in $(seq 1 60); do
             URL=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' tunnel.log | head -n 1)
+
             if [ -n "$URL" ]; then
-              echo "================================"
-              echo "MEO PANEL PUBLIC ADDRESS:"
-              echo "$URL"
-              echo "Username: admin"
-              echo "Password: GitHub Secret MEOPANEL_ADMIN_PASS"
-              echo "================================"
               break
             fi
+
             sleep 2
           done
 
           if [ -z "$URL" ]; then
+            echo "Cloudflare tunnel failed!"
             cat tunnel.log
             exit 1
           fi
 
+          {
+            echo "# 🚀 MEO PANEL"
+            echo ""
+            echo "## 🟢 وضعیت: در حال اجرا"
+            echo ""
+            echo "## 🌐 آدرس ورود به پنل"
+            echo ""
+            echo "### [$URL]($URL)"
+            echo ""
+            echo "👤 Username: admin"
+            echo ""
+            echo "🔐 Password: GitHub Secret"
+            echo ""
+            echo "---"
+            echo "MEO PANEL - Temporary Linux Server"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "================================"
+          echo "MEO PANEL PUBLIC DOMAIN:"
+          echo "$URL"
+          echo "================================"
+
           while true; do
             sleep 300
           done
-```
+
+      # پاکسازی
+      - name: Cleanup
+        if: always()
+        run: |
+          docker rm -f meopanel || true
+          docker volume rm meopanel-data || true
