@@ -38,6 +38,8 @@ jobs:
             -v meopanel-data:/data \
             meopanel:latest
 
+          echo "MEOPANEL container started."
+
       - name: Check Xray and Sing-box
         run: |
           echo "Checking Xray..."
@@ -52,6 +54,8 @@ jobs:
 
       - name: Install Cloudflare
         run: |
+          echo "Installing Cloudflare Tunnel..."
+
           curl -L --fail \
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
             -o cloudflared
@@ -63,6 +67,22 @@ jobs:
 
       - name: 🌐 MEO PANEL DOMAIN
         run: |
+          echo "Waiting for MEOPANEL..."
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/api/hint >/dev/null; then
+              echo "MEOPANEL is ready!"
+              break
+            fi
+            sleep 2
+          done
+
+          if ! curl -fsS http://127.0.0.1:8080/api/hint >/dev/null; then
+            echo "MEOPANEL is not responding!"
+            docker logs meopanel-test
+            exit 1
+          fi
+
           echo "Starting Cloudflare Tunnel..."
 
           nohup cloudflared tunnel \
@@ -75,7 +95,6 @@ jobs:
           URL=""
 
           for i in $(seq 1 60); do
-
             URL=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' tunnel.log | head -n 1 || true)
 
             if [ -n "$URL" ]; then
@@ -94,28 +113,32 @@ jobs:
           echo "MEO_PANEL_URL=$URL" >> "$GITHUB_ENV"
 
           echo ""
-          echo "=========================================="
-          echo "          🚀 MEO PANEL ONLINE"
-          echo "=========================================="
+          echo "================================================"
+          echo "             🚀 MEO PANEL ONLINE"
+          echo "================================================"
           echo ""
           echo "🌐 PANEL DOMAIN:"
           echo "$URL"
           echo ""
-          echo "👤 USERNAME: admin"
-          echo "🔐 PASSWORD: $ADMIN_PASS"
+          echo "👤 USERNAME:"
+          echo "admin"
           echo ""
-          echo "=========================================="
+          echo "🔐 PASSWORD:"
+          echo "$ADMIN_PASS"
+          echo ""
+          echo "================================================"
 
       - name: Test Panel
         run: |
           echo "Testing MEOPANEL..."
 
           for i in $(seq 1 30); do
-
-            if curl -fsS http://127.0.0.1:8080/api/hint; then
+            if curl -fsS http://127.0.0.1:8080/api/hint >/dev/null; then
               echo ""
               echo "MEOPANEL IS RUNNING!"
               echo "🌐 DOMAIN: $MEO_PANEL_URL"
+              echo "👤 USERNAME: admin"
+              echo "🔐 PASSWORD: $ADMIN_PASS"
               exit 0
             fi
 
@@ -129,10 +152,9 @@ jobs:
       - name: Keep MEOPANEL Online
         run: |
           echo ""
-          echo "=========================================="
           echo "🚀 MEOPANEL IS ONLINE"
           echo "🌐 DOMAIN: $MEO_PANEL_URL"
-          echo "=========================================="
+          echo "👤 USERNAME: admin"
 
           while true; do
 
@@ -157,7 +179,6 @@ jobs:
             echo "[$(date)] MEOPANEL ONLINE - $MEO_PANEL_URL"
 
             sleep 30
-
           done
 
       - name: Cleanup
