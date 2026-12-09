@@ -1,0 +1,60 @@
+name: MEO Panel Linux
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  meopanel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Download MEOPANEL
+        uses: actions/checkout@v4
+
+      - name: Build Docker
+        run: |
+          docker build -t meopanel:latest .
+
+      - name: Start MEOPANEL
+        run: |
+          set -e
+
+          ADMIN_PASS=$(openssl rand -hex 18)
+
+          docker run -d \
+            --name meopanel-test \
+            -p 127.0.0.1:8080:8080 \
+            -e PORT=8080 \
+            -e ADMIN_USER=admin \
+            -e ADMIN_PASS="$ADMIN_PASS" \
+            -e DATA_DIR=/data \
+            -v meopanel-data:/data \
+            meopanel:latest
+
+      - name: Check Xray and Sing-box
+        run: |
+          docker exec meopanel-test xray version
+          docker exec meopanel-test sing-box version
+
+      - name: Test Panel
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/api/hint; then
+              echo "MEOPANEL IS RUNNING"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          docker logs meopanel-test
+          exit 1
+
+      - name: Cleanup
+        if: always()
+        run: |
+          docker rm -f meopanel-test || true
+          docker volume rm meopanel-data || true
