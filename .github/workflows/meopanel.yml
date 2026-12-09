@@ -9,17 +9,19 @@ permissions:
 jobs:
   meopanel:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 180
 
     steps:
+
       # دریافت پروژه
       - name: Checkout Project
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      # بررسی فایل‌ها
+      # بررسی فایل‌های پروژه
       - name: Check Project Files
         run: |
-          echo "Project directory:"
+          echo "Checking project files..."
+
           pwd
           ls -la
 
@@ -34,7 +36,7 @@ jobs:
           ADMIN_PASS: ${{ secrets.MEOPANEL_ADMIN_PASS }}
         run: |
           if [ -z "$ADMIN_PASS" ]; then
-            echo "MEOPANEL_ADMIN_PASS secret is missing!"
+            echo "Admin password secret is missing!"
             exit 1
           fi
 
@@ -61,7 +63,10 @@ jobs:
       # تست پنل
       - name: Test MEOPANEL
         run: |
+          echo "Checking MEOPANEL..."
+
           for i in $(seq 1 30); do
+
             if curl -fsS http://127.0.0.1:8080/ -o /dev/null; then
               echo "MEOPANEL IS RUNNING!"
               exit 0
@@ -73,6 +78,17 @@ jobs:
           docker logs meopanel
           exit 1
 
+      # بررسی Xray و Sing-box
+      - name: Check Xray and Sing-box
+        run: |
+          echo "Checking Xray..."
+          docker exec meopanel xray version
+
+          echo "Checking Sing-box..."
+          docker exec meopanel sing-box version
+
+          echo "Both cores are ready!"
+
       # نصب Cloudflare
       - name: Install Cloudflare Tunnel
         run: |
@@ -81,19 +97,29 @@ jobs:
             -o cloudflared
 
           chmod +x cloudflared
+
           sudo mv cloudflared /usr/local/bin/cloudflared
 
           cloudflared --version
 
-      # ساخت دامنه و نمایش وضعیت
-      - name: Start Public Tunnel
+      # نمایش دامنه در کنار وضعیت هسته ها
+      - name: 🌐 MEO PANEL DOMAIN
+        id: panel_domain
         run: |
-          cloudflared tunnel \
+
+          echo "Starting Cloudflare Tunnel..."
+
+          nohup cloudflared tunnel \
             --no-autoupdate \
             --url http://127.0.0.1:8080 \
-            > tunnel.log 2>&1 &
+            > tunnel.log 2>&1 < /dev/null &
+
+          echo $! > tunnel.pid
+
+          URL=""
 
           for i in $(seq 1 60); do
+
             URL=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' tunnel.log | head -n 1)
 
             if [ -n "$URL" ]; then
@@ -104,35 +130,59 @@ jobs:
           done
 
           if [ -z "$URL" ]; then
-            echo "Cloudflare tunnel failed!"
+            echo "Cloudflare domain creation failed!"
             cat tunnel.log
             exit 1
           fi
 
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+          echo ""
+          echo "======================================"
+          echo "🚀 MEO PANEL DOMAIN"
+          echo "======================================"
+          echo "$URL"
+          echo "======================================"
+
           {
             echo "# 🚀 MEO PANEL"
             echo ""
-            echo "## 🟢 وضعیت: در حال اجرا"
+            echo "## 🟢 Status: RUNNING"
             echo ""
-            echo "## 🌐 آدرس ورود به پنل"
+            echo "## 🌐 Panel Address"
             echo ""
             echo "### [$URL]($URL)"
             echo ""
-            echo "👤 Username: admin"
+            echo "Username: admin"
             echo ""
-            echo "🔐 Password: GitHub Secret"
+            echo "Password: GitHub Secret"
             echo ""
             echo "---"
             echo "MEO PANEL - Temporary Linux Server"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "================================"
-          echo "MEO PANEL PUBLIC DOMAIN:"
-          echo "$URL"
-          echo "================================"
+      # فعال نگه داشتن پنل
+      - name: Keep MEOPANEL Running
+        run: |
+
+          echo "MEO PANEL is running!"
 
           while true; do
-            sleep 300
+
+            if ! docker ps --format '{{.Names}}' | grep -q '^meopanel$'; then
+              echo "MEOPANEL container stopped!"
+              docker logs meopanel || true
+              exit 1
+            fi
+
+            if ! kill -0 "$(cat tunnel.pid)" 2>/dev/null; then
+              echo "Cloudflare Tunnel stopped!"
+              cat tunnel.log
+              exit 1
+            fi
+
+            sleep 60
+
           done
 
       # پاکسازی
