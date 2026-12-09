@@ -9,7 +9,7 @@ permissions:
 jobs:
   meopanel:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 360
 
     steps:
 
@@ -26,6 +26,8 @@ jobs:
 
           ADMIN_PASS=$(openssl rand -hex 18)
 
+          echo "ADMIN_PASS=$ADMIN_PASS" >> "$GITHUB_ENV"
+
           docker run -d \
             --name meopanel-test \
             -p 127.0.0.1:8080:8080 \
@@ -38,14 +40,18 @@ jobs:
 
       - name: Check Xray and Sing-box
         run: |
+          echo "Checking Xray..."
           docker exec meopanel-test xray version
+
+          echo ""
+          echo "Checking Sing-box..."
           docker exec meopanel-test sing-box version
 
-      # مرحله جدید نمایش دامنه
-      - name: 🌐 MEO PANEL DOMAIN
-        run: |
-          echo "Installing Cloudflare..."
+          echo ""
+          echo "Both cores are ready!"
 
+      - name: Install Cloudflare
+        run: |
           curl -L --fail \
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
             -o cloudflared
@@ -53,6 +59,10 @@ jobs:
           chmod +x cloudflared
           sudo mv cloudflared /usr/local/bin/cloudflared
 
+          cloudflared --version
+
+      - name: 🌐 MEO PANEL DOMAIN
+        run: |
           echo "Starting Cloudflare Tunnel..."
 
           nohup cloudflared tunnel \
@@ -65,6 +75,7 @@ jobs:
           URL=""
 
           for i in $(seq 1 60); do
+
             URL=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' tunnel.log | head -n 1 || true)
 
             if [ -n "$URL" ]; then
@@ -75,29 +86,35 @@ jobs:
           done
 
           if [ -z "$URL" ]; then
-            echo "ERROR: Cloudflare domain not created!"
+            echo "Cloudflare domain creation failed!"
             cat tunnel.log
             exit 1
           fi
 
+          echo "MEO_PANEL_URL=$URL" >> "$GITHUB_ENV"
+
           echo ""
-          echo "========================================"
+          echo "=========================================="
           echo "          🚀 MEO PANEL ONLINE"
-          echo "========================================"
+          echo "=========================================="
           echo ""
           echo "🌐 PANEL DOMAIN:"
           echo "$URL"
           echo ""
-          echo "========================================"
-
-          echo "MEO_PANEL_URL=$URL" >> "$GITHUB_ENV"
+          echo "👤 USERNAME: admin"
+          echo "🔐 PASSWORD: $ADMIN_PASS"
+          echo ""
+          echo "=========================================="
 
       - name: Test Panel
         run: |
+          echo "Testing MEOPANEL..."
+
           for i in $(seq 1 30); do
+
             if curl -fsS http://127.0.0.1:8080/api/hint; then
               echo ""
-              echo "MEOPANEL IS RUNNING"
+              echo "MEOPANEL IS RUNNING!"
               echo "🌐 DOMAIN: $MEO_PANEL_URL"
               exit 0
             fi
@@ -105,8 +122,43 @@ jobs:
             sleep 2
           done
 
+          echo "Panel test failed!"
           docker logs meopanel-test
           exit 1
+
+      - name: Keep MEOPANEL Online
+        run: |
+          echo ""
+          echo "=========================================="
+          echo "🚀 MEOPANEL IS ONLINE"
+          echo "🌐 DOMAIN: $MEO_PANEL_URL"
+          echo "=========================================="
+
+          while true; do
+
+            if ! docker ps --format '{{.Names}}' | grep -q '^meopanel-test$'; then
+              echo "MEOPANEL container stopped!"
+              docker logs meopanel-test || true
+              exit 1
+            fi
+
+            if ! kill -0 "$(cat tunnel.pid)" 2>/dev/null; then
+              echo "Cloudflare Tunnel stopped!"
+              cat tunnel.log
+              exit 1
+            fi
+
+            if ! curl -fsS http://127.0.0.1:8080/api/hint >/dev/null; then
+              echo "MEOPANEL is not responding!"
+              docker logs meopanel-test || true
+              exit 1
+            fi
+
+            echo "[$(date)] MEOPANEL ONLINE - $MEO_PANEL_URL"
+
+            sleep 30
+
+          done
 
       - name: Cleanup
         if: always()
